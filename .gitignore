@@ -1,0 +1,28 @@
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/.gitkeep
+*.p8
+*.pem
+google_service_account*.json
+terraform/**/*.tfvars
+!terraform/**/*.tfvars.example
+terraform/**/backend.hcl
+
+# --- Terraform working files ---
+**/.terraform/
+*.tfstate
+*.tfstate.*
+
+# --- Generated / local ---
+logs/*
+!logs/.gitkeep
+dbt/**/target/
+dbt/**/dbt_packages/
+dbt/**/logs/
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/

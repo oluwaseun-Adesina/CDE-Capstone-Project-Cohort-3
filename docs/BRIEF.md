@@ -16,11 +16,11 @@ As order volume has scaled rapidly, operational data has become fragmented acros
 Because these systems evolved independently without unified data modeling or governance, leadership faces `critical blind spots`:
 
 - `Unclear Order Profitability`: Finance and operations cannot accurately calculate net contribution margin per order when payment retries, promotional discounts, changing restaurant commission rates, courier shift and bonus rates, and support refunds live across separate systems and manual sheets.
-  
+
 - `Unexplained Delivery Delays`: When deliveries run late, or orders are cancelled, teams cannot determine whether delays stem from restaurant preparation times, courier transit times, shift coverage gaps, or peak-hour congestion across cities and cuisines.
-  
+
 - `Unverified Marketing & Funnel Performance`: Marketing lacks visibility into which promotional codes drive repeat orders versus one-time discount usage, as well as where users drop off across the app-to-checkout funnel.
-  
+
 - `Data Reliability & Reconciliation Friction`: Manual spreadsheet formatting inconsistencies, duplicate GPS/payment retries, late-arriving event partitions, and changing partner contract terms create reporting discrepancies and slow down cross-functional decisions.
 
 
@@ -47,7 +47,7 @@ They are as follows:
    - `Payments` - payment_id (PK), order_id, payment_method, payment_status, amount, currency, provider_txn_ref, attempt_number, created_at, updated_at
    - `Couriers` - courier_id (PK), full_name, phone_number, city, vehicle_type, created_at
 
-  
+
 ### 2. AWS S3 (Partitioned Parquet Event & Telemetry Streams)
 
 - `Description:` Food Delivery Platform Telemetry data tracking delivery driver information, and platform events.
@@ -66,7 +66,7 @@ They are as follows:
 - `Frequency:` These are Static Datasets
 
 
-### Note: 
+### Note:
 - To retrieve all Data stored on AWS, use your existing credentials to login and ensure you are in the Frankfurt Region.
   - However, the expectation is that your pipeline must be designed to extract the objects from s3.
   - Full Permissions on s3 and SSM have been given to your user.
@@ -86,7 +86,7 @@ Implement a `Production-Grade` solution that covers the following:
     - Column naming
     - User Emails
     - Many more
-   
+
 ### Data Storage and Modeling:
 Design a suitable `Data Warehouse` of choice like Snowflake, Redshift, BigQuery e.t.c to house these data in a unified and central storage to serve downstream use cases.
 Since the output of your work will be consumed by downstream users for Analytics, ML, etc. You `MUST` ensure the data is properly transformed and modeled using dbt for easier consumption and querying.
