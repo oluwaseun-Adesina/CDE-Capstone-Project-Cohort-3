@@ -31,7 +31,25 @@ Google Sheets ┘     (Airflow tasks)           │
                    a failure at any step ─► retries with backoff, then an alert (on_failure_callback)
 ```
 
-_TODO: replace with a drawn diagram (docs/architecture.png)._
+```mermaid
+flowchart LR
+    subgraph Sources
+        PG[(Supabase Postgres<br/>6 tables)]
+        SRC[(S3 course bucket<br/>app events · GPS pings)]
+        GS[Google Sheets<br/>4 trackers]
+    end
+    SSM[[AWS SSM<br/>DB credentials]] -.-> EX
+    PG --> EX
+    SRC --> EX
+    GS --> EX
+    EX[Python extractors] --> RAW[(S3 raw lake<br/>Parquet + metadata)]
+    RAW -->|PUT + COPY INTO| SF[(Snowflake RAW<br/>VARIANT)]
+    SF --> STG[dbt staging] --> INT[dbt intermediate] --> MART[dbt marts<br/>fct_orders]
+    AF{{Airflow 3 + Cosmos}} -.orchestrates.-> EX
+    AF -.-> STG
+    TF{{Terraform}} -.provisions.-> RAW
+    TF -.-> SF
+```
 
 ## 3. Tools and why
 
@@ -73,8 +91,9 @@ _TODO: replace with a drawn diagram (docs/architecture.png)._
 **Idempotency:** a rerun never duplicates or skips data.
 - Supabase: each run's `[low, high)` window is saved under its batch ID, so a rerun reads the same window and overwrites the same object.
 - S3: raw keys mirror the source keys.
-- Sheets: full refresh (truncate, then load).
+- Sheets: full refresh (delete, then load, in one transaction).
 - Loader: a manifest of loaded files (key + ETag) plus Snowflake's COPY load history.
+- Re-delivered files: when a file's content changes, its old rows are deleted from RAW (matched on `_source_file`) before the new version loads, in the same transaction. Rows removed from the source never linger.
 
 **Incremental loading:** Supabase uses an `updated_at`/`created_at` watermark with a lookback window. S3 uses a key + ETag manifest.
 
@@ -96,9 +115,11 @@ _TODO: replace with a drawn diagram (docs/architecture.png)._
 |---|---|---|
 | `discount_funded_by_platform_pct` | `1.0` | The promo sheet doesn't say who funds discounts; assumed CDEBite pays all of it |
 | `peak_hours` | `12, 13, 19, 20, 21` (Lisbon) | The shifts sheet defines a peak bonus but not peak hours; lunch and dinner assumed |
-| `late_threshold_mins` | `45` | Placeholder; to be calibrated against `late_delivery` support tickets |
+| `late_threshold_mins` | `56` | Slowest 25% of deliveries (p75). Complaint data can't calibrate it: orders refunded for late delivery had a median of 47 min vs 48 min for all others, so customers likely judge against a promised ETA the data doesn't contain |
 
-Courier shift pay is split evenly across the orders picked up during that shift. Shift time with no orders isn't allocated to any order.
+**Courier cost** = active minutes (pickup → delivery) × hourly rate (+ peak bonus). The rate comes from the matched shift, else the courier's average rate, else the overall average. Idle shift time is excluded: contribution margin counts variable costs only.
+
+Why this method: 81% of pickups fall outside any recorded shift. Spreading whole-shift pay across only the orders that did match produced **−€46/order**; the active-time method gives **+€9.34**. The data was the same, only the method changed.
 
 ## 7. Setup
 
@@ -163,14 +184,77 @@ make dbt-parse     # after changing dbt models (keeps DAG parsing fast)
   Needs repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
 
 ## 9. Data model
-`fct_orders`: one row per order, with revenue parts, commission at the contract rate in force on the order date, courier cost, approved refunds, **net contribution margin**, prep/transit/delivery minutes, `is_late` and `delay_cause`.
+```mermaid
+flowchart LR
+    subgraph RAW
+        r1[supabase_orders]
+        r2[sheets_restaurant_contracts]
+        r3[sheets_support_tickets]
+        r4[sheets_courier_shifts]
+    end
+    r1 --> s1[stg_supabase__orders]
+    r2 --> s2[stg_sheets__restaurant_contracts]
+    r3 --> s3[stg_sheets__support_tickets]
+    r4 --> s4[stg_sheets__courier_shifts]
+    s1 --> i1[int_orders__commission]
+    s2 --> i1
+    s3 --> i2[int_orders__refunds]
+    s1 --> i3[int_orders__courier_cost]
+    s4 --> i3
+    s1 --> F[(fct_orders)]
+    i1 --> F
+    i2 --> F
+    i3 --> F
+```
 
-_TODO: star schema diagram; dimensions._
+**`fct_orders`**: grain **one row per order** (15,500 rows, October 2026).
+
+| Group | Columns |
+|---|---|
+| Keys | `order_id`, `user_id`, `restaurant_id`, `courier_id`, `contract_id`, `shift_id`, `promo_code` |
+| Time | `placed_at`, `placed_at_local`, `order_date_local`, `picked_up_at`, `delivered_at` |
+| Money | `subtotal_amount`, `delivery_fee`, `discount_amount`, `total_amount`, `commission_rate`, `commission_amount`, `platform_discount_cost`, `courier_cost`, `refund_amount`, **`net_contribution_margin`** |
+| Delivery | `prep_minutes`, `transit_minutes`, `delivery_minutes`, `is_late`, `delay_cause` (kitchen / delivery) |
+| Quality flags | `is_delivered`, `has_contract_match`, `has_shift_match` |
+
+Commission uses a **point-in-time join**: the contract in force on the Lisbon-local order date, not today's rate.
+
+**Tests:** 35 dbt tests (uniqueness, not-null, relationships, accepted values, ranges, non-overlapping contracts, totals reconciling, refunds ≤ order total). Latest build: **41 PASS, 0 WARN, 0 ERROR**.
 
 ## 10. Insights and recommendations
-_TODO._
+
+Data: October 2026 · 15,500 orders · 12,402 delivered.
+
+| # | Finding | Evidence |
+|---|---|---|
+| 1 | **CDEBite is profitable on average, but 1 in 7 delivered orders loses money** | Avg net contribution margin **+€9.34**/order (~€116k for the month); **1,894 orders (15.3%)** below zero |
+| 2 | **Losses come from small baskets combined with promos** | Loss-making orders: avg basket **€36.51** vs **€81.44**; **54%** used a promo vs **23%** of profitable orders |
+| 3 | **A refund turns an order loss-making** | Essentially all ~336 refunded orders are loss-making; no profitable order was refunded. ~€13.6k refunded, spread evenly across 4 reasons |
+| 4 | **City is not the lever** | All four cities within €1 margin (€8.77–€9.70) and one point of loss rate (14.8–15.7%) |
+| 5 | **Delivery time doesn't explain "late" complaints** | Median 47 min for late-delivery refunds vs 48 min for all others; 64% of slow orders lose time in transit, 36% in the kitchen |
+| 6 | **Some numbers can't be trusted yet** | 2,000 orders (13%) stuck in a non-final status; 81% of pickups fall outside any recorded courier shift |
+
+Margin per delivered order (average):
+
+| Component | € |
+|---|---|
+| Commission | +14.97 |
+| Delivery fee | +3.49 |
+| Discount (CDEBite-funded) | −1.70 |
+| Courier cost | −6.27 |
+| Refunds | −0.88 |
+| **Net contribution margin** | **+9.34** |
+
+**Recommendations**
+1. **Raise the promo minimum order from €12 to ~€30–35.** Losses cluster in small promo baskets; the impact can be modelled on October's data before rollout.
+2. **Treat refund prevention as profit protection.** Every refund wipes out an order's margin, so even small reductions recover margin directly.
+3. **Capture the promised ETA per order** so lateness can be measured the way customers experience it.
+4. **Fix courier shift recording and resolve stuck orders** before using courier efficiency or completion rates for decisions.
+
+**Sensitivity:** margin assumes CDEBite funds 100% of discounts. If restaurants funded half, margin rises by ~€0.85 to ~€10.19/order; the conclusions don't change.
 
 ## 11. Limitations and next steps
 - Runs on a local Airflow for the demo. For production: MWAA, or EC2 provisioned by Terraform; the image is unchanged.
 - A storage integration and external stage would replace the PUT step if IAM role creation were available.
 - Marts are full-refresh tables; incremental models (filtering on `_copied_at`) would be the next step as volume grows.
+- Next models: `dim_restaurants`, `dim_couriers`, `dim_users`, `dim_date`, `fct_courier_shifts` (idle time, coverage gaps) and `fct_sessions` (promo funnel and retention, the brief's third question).
