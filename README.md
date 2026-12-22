@@ -238,11 +238,11 @@ Margin per delivered order (average):
 
 | Component | € |
 |---|---|
-| Commission | +14.97 |
+| Commission | +14.90 |
 | Delivery fee | +3.49 |
-| Discount (CDEBite-funded) | −1.70 |
+| Discount (CDEBite-funded) | −1.68 |
 | Courier cost | −6.27 |
-| Refunds | −0.88 |
+| Refunds | −1.10 |
 | **Net contribution margin** | **+9.34** |
 
 **Recommendations**
@@ -251,7 +251,7 @@ Margin per delivered order (average):
 3. **Capture the promised ETA per order** so lateness can be measured the way customers experience it.
 4. **Fix courier shift recording and resolve stuck orders** before using courier efficiency or completion rates for decisions.
 
-**Sensitivity:** margin assumes CDEBite funds 100% of discounts. If restaurants funded half, margin rises by ~€0.85 to ~€10.19/order; the conclusions don't change.
+**Sensitivity:** margin assumes CDEBite funds 100% of discounts. If restaurants funded half, margin rises by ~€0.84 to ~€10.18/order; the conclusions don't change.
 
 ## 11. Limitations and next steps
 - Runs on a local Airflow for the demo. For production: MWAA, or EC2 provisioned by Terraform; the image is unchanged.
