@@ -20,6 +20,21 @@ from cdebite.raw_writer import add_metadata, normalise_columns, write_parquet
 log = logging.getLogger(__name__)
 
 
+def rows_to_table(values: list[list[str]]) -> pa.Table:
+    """Header row + data rows -> all-string Arrow table.
+
+    Built positionally (not as a dict keyed by header) so two columns with the
+    same header text are both kept; normalise_columns then renames the duplicate
+    (email, email_1). Ragged rows are padded, fully blank rows dropped.
+    """
+    header, *rows = values
+    width = len(header)
+    rows = [(r + [""] * width)[:width] for r in rows if any(c.strip() for c in r)]
+    arrays = [pa.array([r[i] for r in rows], type=pa.string()) for i in range(width)]
+    names = [h or f"column_{i}" for i, h in enumerate(header)]
+    return pa.Table.from_arrays(arrays, names=names)
+
+
 def extract_sheet(entity: str, batch_id: str, settings: Settings) -> dict[str, Any]:
     sheet_id = settings.sheet_ids.get(entity)
     if not sheet_id:
@@ -31,14 +46,9 @@ def extract_sheet(entity: str, batch_id: str, settings: Settings) -> dict[str, A
     if not values:
         raise ValueError(f"Sheet {entity} is empty")
 
-    header, *rows = values
-    width = len(header)
-    rows = [(r + [""] * width)[:width] for r in rows if any(c.strip() for c in r)]
-    columns = {
-        (h or f"column_{i}"): pa.array([r[i] for r in rows], type=pa.string())
-        for i, h in enumerate(header)
-    }
-    table = add_metadata(normalise_columns(pa.table(columns)), batch_id, "google_sheets", entity)
+    table = add_metadata(
+        normalise_columns(rows_to_table(values)), batch_id, "google_sheets", entity
+    )
 
     tgt = session(settings.target_aws_profile, settings.aws_region)
     load_date = datetime.now(UTC).date().isoformat()

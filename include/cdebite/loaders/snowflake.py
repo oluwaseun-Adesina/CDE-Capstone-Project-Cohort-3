@@ -14,6 +14,10 @@ Flow per (source, entity):
 Self-healing: if a run fails after extraction, the next run sees the files
 missing from the manifest and loads them. Reruns never double-load.
 
+Re-delivered files: when a file's content changes (new ETag), its old rows are
+deleted from RAW before the new version is loaded, in one transaction. Without
+this, rows removed from the new version would linger in RAW forever.
+
 Each raw table is (record VARIANT + file metadata), so schema drift in the
 sources never breaks a load; staging models pick fields out of `record`.
 Sheets are full refresh: truncate, then force-load only the newest file.
@@ -132,8 +136,18 @@ def copy_into_raw(
             relative_paths.append(relative)
             local.unlink()
 
+        # Files loaded before whose content changed: remove their old rows first,
+        # so rows dropped from the new version don't linger in RAW. Done in the
+        # same transaction as the COPY, so a failure leaves RAW unchanged.
+        redelivered = [k[len(raw_prefix) :] for k in todo if k in loaded]
+        cur.execute("begin")
+        for relative in redelivered:
+            cur.execute(f"delete from {table} where endswith(_source_file, %s)", (relative,))
+        if redelivered:
+            log.info("%s: replacing rows from %d re-delivered files", table, len(redelivered))
+
         if full_refresh:
-            cur.execute(f"truncate table {table}")
+            cur.execute(f"delete from {table}")  # not TRUNCATE: TRUNCATE commits immediately
 
         if todo or not loaded:
             cur.execute(
@@ -147,6 +161,7 @@ def copy_into_raw(
             for row in cur.fetchall():
                 if len(row) > 3 and isinstance(row[3], int):  # rows_loaded column
                     rows_loaded += row[3]
+        cur.execute("commit")
 
     # Only now, after COPY succeeded, mark the files as loaded.
     for key in todo:

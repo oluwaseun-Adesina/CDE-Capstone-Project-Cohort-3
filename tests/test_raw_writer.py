@@ -35,3 +35,19 @@ def test_batch_id_is_s3_safe() -> None:
         safe_batch_id("scheduled__2026-12-13T00:00:00+00:00")
         == "scheduled__2026-12-13T00_00_00_00_00"
     )
+
+
+def test_sheet_duplicate_headers_are_both_kept() -> None:
+    from cdebite.extractors.sheets import rows_to_table
+
+    table = normalise_columns(rows_to_table([["Email", "Email", ""], ["a@x.com", "b@x.com", "z"]]))
+    assert table.column_names == ["email", "email_1", "column_2"]
+    assert table.column("email_1")[0].as_py() == "b@x.com"  # second column not overwritten
+
+
+def test_sheet_ragged_and_blank_rows() -> None:
+    from cdebite.extractors.sheets import rows_to_table
+
+    table = rows_to_table([["a", "b"], ["1"], ["", "  "], ["2", "3", "extra"]])
+    assert table.num_rows == 2  # blank row dropped
+    assert table.column("b").to_pylist() == ["", "3"]  # short row padded, long row trimmed
