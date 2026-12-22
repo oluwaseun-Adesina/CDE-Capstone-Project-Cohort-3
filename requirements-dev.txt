@@ -1,0 +1,5 @@
+# Local development and CI tooling (not in the image).
+ruff==0.17.7
+pytest
+sqlfluff==4.6.0
+pre-commit

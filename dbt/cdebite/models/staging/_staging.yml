@@ -1,0 +1,104 @@
+version: 2
+
+models:
+  - name: stg_supabase__orders
+    description: One row per order, latest version.
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: user_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_supabase__users')
+                field: user_id
+              config:
+                severity: warn
+      - name: order_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                # TODO: confirm the real status list on day 1
+                values: [placed, preparing, picked_up, delivered, cancelled]
+              config:
+                severity: warn
+    data_tests:
+      - dbt_utils.expression_is_true:
+          name: orders_total_reconciles
+          arguments:
+            expression: "abs(total_amount - (subtotal_amount + delivery_fee - discount_amount)) <= 0.01"
+          config:
+            severity: warn
+
+  - name: stg_supabase__users
+    columns:
+      - name: user_id
+        data_tests: [unique, not_null]
+
+  - name: stg_supabase__payments
+    columns:
+      - name: payment_id
+        data_tests: [unique, not_null]
+
+  - name: stg_s3__app_events
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+
+  - name: stg_sheets__restaurant_contracts
+    columns:
+      - name: contract_id
+        data_tests: [unique, not_null]
+      - name: commission_rate
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1
+    data_tests:
+      - dbt_utils.mutually_exclusive_ranges:
+          name: contracts_do_not_overlap
+          arguments:
+            lower_bound_column: effective_from
+            upper_bound_column: dateadd(day, 1, effective_to)
+            partition_by: restaurant_id
+            gaps: allowed
+
+  - name: stg_sheets__support_tickets
+    columns:
+      - name: ticket_id
+        data_tests: [unique, not_null]
+      - name: order_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_supabase__orders')
+                field: order_id
+              config:
+                severity: warn
+      - name: refund_amount
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: stg_sheets__promo_campaigns
+    columns:
+      - name: promo_code
+        data_tests: [unique, not_null]
+      - name: discount_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [percentage, fixed_amount]
+
+  - name: stg_sheets__courier_shifts
+    columns:
+      - name: shift_id
+        data_tests: [unique, not_null]
+      - name: shift_hours
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 16

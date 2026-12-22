@@ -1,0 +1,16 @@
+# No secrets in this file: everything comes from environment variables.
+cdebite:
+  target: "{{ env_var('DBT_TARGET', 'prod') }}"
+  outputs:
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: "{{ env_var('SNOWFLAKE_TRANSFORMER_ROLE', 'CDEBITE_TRANSFORMER') }}"
+      warehouse: "{{ env_var('SNOWFLAKE_WAREHOUSE', 'CDEBITE_WH') }}"
+      database: "{{ env_var('SNOWFLAKE_DATABASE', 'CDEBITE') }}"
+      schema: analytics
+      threads: 4
+      query_tag: cdebite_dbt

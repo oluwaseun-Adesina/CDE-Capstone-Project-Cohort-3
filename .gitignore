@@ -1,0 +1,43 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/.gitkeep
+*.p8
+*.pem
+*.pub
+google_service_account*.json
+terraform/**/*.tfvars
+!terraform/**/*.tfvars.example
+terraform/**/backend.hcl
+!terraform/**/backend.hcl.example
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Airflow
+logs/*
+!logs/.gitkeep
+airflow.db
+
+# dbt
+dbt/cdebite/target/
+dbt/cdebite/dbt_packages/
+dbt/cdebite/logs/
+dbt/cdebite/package-lock.yml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

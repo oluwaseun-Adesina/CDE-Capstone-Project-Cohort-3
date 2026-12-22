@@ -1,0 +1,24 @@
+[sqlfluff]
+dialect = snowflake
+# Jinja templater with dbt builtins: lints without a warehouse connection (works in CI).
+templater = jinja
+max_line_length = 120
+# RF04: business columns like city/status/reason are fine as names
+exclude_rules = structure.column_order, ambiguous.column_count, references.keywords
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
+load_macros_from_path = dbt/cdebite/macros
+
+[sqlfluff:indentation]
+tab_space_size = 4
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:aliasing.length]
+min_alias_length = 1
+

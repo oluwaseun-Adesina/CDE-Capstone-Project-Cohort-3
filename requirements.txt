@@ -1,0 +1,9 @@
+# Installed into the Airflow image against Airflow's constraints file.
+apache-airflow-providers-amazon
+apache-airflow-providers-snowflake
+astronomer-cosmos==1.16.0
+gspread>=6.2,<7
+google-auth
+psycopg[binary]>=3.2,<4
+pyarrow
+boto3

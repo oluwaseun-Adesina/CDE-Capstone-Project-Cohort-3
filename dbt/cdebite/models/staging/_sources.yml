@@ -1,0 +1,42 @@
+version: 2
+
+# Every RAW table has the same shape: record (VARIANT) + _source_file,
+# _source_file_row, _copied_at. Staging models pick typed fields out of record.
+
+sources:
+  - name: supabase
+    database: "{{ env_var('SNOWFLAKE_DATABASE', 'CDEBITE') }}"
+    schema: RAW
+    config:
+      loaded_at_field: _copied_at
+      freshness:
+        warn_after: {count: 26, period: hour}
+        error_after: {count: 50, period: hour}
+    tables:
+      - name: supabase_users
+      - name: supabase_restaurants
+      - name: supabase_orders
+      - name: supabase_order_items
+      - name: supabase_payments
+      - name: supabase_couriers
+
+  - name: s3
+    database: "{{ env_var('SNOWFLAKE_DATABASE', 'CDEBITE') }}"
+    schema: RAW
+    config:
+      loaded_at_field: _copied_at
+      freshness:
+        warn_after: {count: 26, period: hour}
+    tables:
+      - name: s3_app_events
+      - name: s3_driver_gps_pings
+
+  - name: sheets
+    database: "{{ env_var('SNOWFLAKE_DATABASE', 'CDEBITE') }}"
+    schema: RAW
+    description: Static operational trackers, reloaded in full on each run.
+    tables:
+      - name: sheets_promo_campaigns
+      - name: sheets_courier_shifts
+      - name: sheets_restaurant_contracts
+      - name: sheets_support_tickets

@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored).
+raw_bucket_name          = "cdebite-raw-yourname-0000"
+# One line, without the -----BEGIN/END PUBLIC KEY----- lines:
+snowflake_svc_public_key = "MIIBIjANBgkqh..."

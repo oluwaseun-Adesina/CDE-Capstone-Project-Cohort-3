@@ -1,0 +1,6 @@
+# Copy to backend.hcl (git-ignored), then: terraform init -backend-config=backend.hcl
+bucket       = "cdebite-tfstate-yourname" # output of terraform/bootstrap
+key          = "cdebite/main.tfstate"
+region       = "eu-central-1"
+encrypt      = true
+use_lockfile = true # native S3 locking, no DynamoDB table needed

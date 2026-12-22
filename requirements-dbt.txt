@@ -1,0 +1,3 @@
+# Installed into a separate virtualenv: dbt's dependencies conflict with Airflow's.
+dbt-core~=1.12.0
+dbt-snowflake~=1.12.0

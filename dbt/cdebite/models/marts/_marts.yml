@@ -1,0 +1,45 @@
+version: 2
+
+models:
+  - name: int_orders__refunds
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+
+  - name: int_orders__courier_cost
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: courier_cost
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: fct_orders
+    description: >
+      One row per order with revenue parts, costs, net contribution margin and
+      delivery timings. Assumptions are dbt vars in dbt_project.yml.
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: delay_cause
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [kitchen, delivery]
+      - name: prep_minutes
+        description: Negative values mean pickup before placement, a source data error.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+              config:
+                severity: warn
+    data_tests:
+      - dbt_utils.expression_is_true:
+          name: refunds_not_above_order_total
+          arguments:
+            expression: "refund_amount <= total_amount + 0.01"
+          config:
+            severity: warn

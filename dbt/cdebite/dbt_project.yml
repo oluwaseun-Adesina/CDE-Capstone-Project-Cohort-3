@@ -1,0 +1,31 @@
+name: cdebite
+version: "1.0.0"
+config-version: 2
+profile: cdebite
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+target-path: target
+clean-targets: [target, dbt_packages]
+
+# Assumptions live here so they can change without touching model SQL.
+# Confirm each one during day-1 discovery and record it in the README.
+vars:
+  discount_funded_by_platform_pct: 1.0   # 1.0 = CDEBite pays the whole discount
+  business_timezone: "Europe/Lisbon"     # sheets + reporting are in Lisbon local time
+  peak_hours: [12, 13, 19, 20, 21]       # Lisbon local hours counted as peak (12:00-13:59, 19:00-21:59)
+  late_threshold_mins: 56               # slowest 25% of deliveries (p75 = 56 min, Oct 2026)
+
+models:
+  cdebite:
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table

@@ -1,144 +1,176 @@
-# BUSINESS SCENARIO
+# CDEBite Unified Data Platform
 
-`Client`: CDEBite
+Multi-source ingestion and dimensional modelling for **CDEBite**, an on-demand food
+delivery platform operating in Lisbon, Porto, Braga and Coimbra.
 
-`Headquarters`: Lisbon, Portugal
+> The original assignment brief is in [`docs/BRIEF.md`](docs/BRIEF.md).
+> Source profiling results are in [`docs/DISCOVERY.md`](docs/DISCOVERY.md).
 
-`Engineering Role`: Consulting Data Engineer
+## 1. Problem
 
-`Objective`: Unified Multi-Source Ingestion & Dimensional Analytics Modeling in the On-Demand Food Delivery Domain
+Operational data is split across three disconnected places:
 
+| Source | What | Format |
+|---|---|---|
+| Supabase Postgres | users, restaurants, orders, order items, payments, couriers | transactional tables |
+| AWS S3 | app events (clickstream), courier GPS pings | daily-partitioned Parquet |
+| Google Sheets | promo campaigns, courier shifts, restaurant contracts, support tickets | 4 manual trackers |
 
-Headquartered in Lisbon, Portugal, `CDEBite` is an on-demand `food delivery platform` that connects customers browsing menus on its mobile and web apps with local restaurants and couriers across Lisbon, Porto, Braga, and Coimbra in Portugal.
+Because of this, leadership can't answer four questions: **profit per order**, **why deliveries are late**, **which promos bring customers back**, and **which numbers can be trusted**.
 
-As order volume has scaled rapidly, operational data has become fragmented across disconnected tools: transactional records in `Supabase PostgreSQL`, high-frequency clickstream and courier telemetry in `AWS S3 Parquet` partitions, and commercial/operational trackers maintained manually across `four Google Sheets`.
+## 2. Architecture
 
-Because these systems evolved independently without unified data modeling or governance, leadership faces `critical blind spots`:
+```
+Supabase PG ──┐  credentials read from AWS SSM at runtime
+S3 Parquet ───┼─► Python extractors ─► s3://<raw-bucket>/raw/  (Parquet + _loaded_at, _batch_id, _source_*)
+Google Sheets ┘     (Airflow tasks)           │
+                                              ▼  loader: download → PUT to Snowflake internal stage → COPY INTO
+                                      Snowflake RAW (record VARIANT + file metadata)
+                                              ▼  dbt (Cosmos: one Airflow task per model, each followed by its tests)
+                                      STAGING ─► INTERMEDIATE ─► MARTS (fct_orders, …)
+                   a failure at any step ─► retries with backoff, then an alert (on_failure_callback)
+```
 
-- `Unclear Order Profitability`: Finance and operations cannot accurately calculate net contribution margin per order when payment retries, promotional discounts, changing restaurant commission rates, courier shift and bonus rates, and support refunds live across separate systems and manual sheets.
-  
-- `Unexplained Delivery Delays`: When deliveries run late, or orders are cancelled, teams cannot determine whether delays stem from restaurant preparation times, courier transit times, shift coverage gaps, or peak-hour congestion across cities and cuisines.
-  
-- `Unverified Marketing & Funnel Performance`: Marketing lacks visibility into which promotional codes drive repeat orders versus one-time discount usage, as well as where users drop off across the app-to-checkout funnel.
-  
-- `Data Reliability & Reconciliation Friction`: Manual spreadsheet formatting inconsistencies, duplicate GPS/payment retries, late-arriving event partitions, and changing partner contract terms create reporting discrepancies and slow down cross-functional decisions.
+_TODO: replace with a drawn diagram (docs/architecture.png)._
 
+## 3. Tools and why
 
-You have been brought in as a `Data Engineer` to design and implement a `Unified Data Platform ` that solves these problems. To solve this problem, you need to build their data platform that combines various technologies.
+| Layer | Choice | Why |
+|---|---|---|
+| Raw lake | S3 (eu-central-1) | Same region as the sources, so no cross-region transfer |
+| Warehouse | Snowflake (AWS, EU Frankfurt) | First-class dbt support; COPY load history makes reloads idempotent; VARIANT handles semi-structured JSON |
+| Transform | dbt Core 1.12 | Required; tests and documentation come with it |
+| Orchestration | Airflow 3.4 + astronomer-cosmos | Each dbt model and its tests become separate Airflow tasks, so they retry and alert individually |
+| IaC | Terraform, state in S3 with native locking | Required; `use_lockfile` replaces the old DynamoDB lock table |
+| CI/CD | GitHub Actions → Docker Hub | Required |
 
-### Data Sources
-The following eleven entities span CDEBite’s `transactional database`, partitioned event/telemetry Parquet files in `S3`, and four operational `Google Sheets`. Engineers should expect real-world grime: varying timestamps and date formats, nullable fields, duplicate retries, casing/whitespace noise, and late-arriving partitions.
+## 4. Repository layout
 
-They are as follows:
+```
+├── dags/                      Airflow DAGs (thin: they call the cdebite package)
+├── include/cdebite/           Python package: extractors, loader, alerts, config
+│   ├── extractors/            supabase.py · s3_events.py · sheets.py
+│   └── loaders/snowflake.py   S3 raw → internal stage → COPY INTO RAW
+├── dbt/cdebite/               dbt project (staging / intermediate / marts)
+├── terraform/
+│   ├── bootstrap/             state bucket (run once, local state)
+│   └── main/                  raw bucket + Snowflake (state in S3)
+├── scripts/discovery/         source profiling scripts used before design
+├── tests/                     DAG integrity + unit tests
+├── .github/workflows/         ci.yml · cd.yml
+├── Dockerfile                 Airflow image + dbt in its own virtualenv
+└── docker-compose.yaml        local Airflow (LocalExecutor)
+```
 
-### 1. Supabase (PostgreSQL Transactional Tables)
+## 5. Engineering decisions
 
-- `Description:` Food Delivery Platform transactional database, including tables such as  Users, Order_items etc.
-- `Format:` Database Table
-- `Data Location:` In a Transactional Postgres Database
-  - Database `credentials` located here: [SSM Parameter Store](
-  https://eu-central-1.console.aws.amazon.com/systems-manager/parameters/%252Fproduction%252Fsupabase%252Fdatabase%252Fcredentials/description?region=eu-central-1&tab=Table) in AWS
+**The raw layer stays raw.** Extractors only convert column names to snake_case and add metadata columns. All cleaning (emails, IDs such as `#UPPERCASE-UUID`, mixed date formats, casing) happens in dbt staging, where it's visible and tested.
 
-- **Tables**
-   - `Users` - user_id (PK), full_name, email, phone_number, city, signup_at, account_status, updated_at
-   - `Restaurants` - restaurant_id (PK), restaurant_name, cuisine_type, city, street_address, latitude, longitude, avg_prep_time_mins, is_active, created_at, updated_at
-   - `Orders` - order_id (PK), user_id, restaurant_id, courier_id, promo_code, order_status, subtotal_amount, delivery_fee, discount_amount, total_amount, placed_at, preparing_at, picked_up_at, delivered_at, cancelled_at, updated_at
-   - `Order_Items` - order_item_id (PK), order_id, item_name, item_category, quantity, unit_price, line_total, created_at
-   - `Payments` - payment_id (PK), order_id, payment_method, payment_status, amount, currency, provider_txn_ref, attempt_number, created_at, updated_at
-   - `Couriers` - courier_id (PK), full_name, phone_number, city, vehicle_type, created_at
+**Internal stage instead of a storage integration.** The course IAM user can't create IAM roles (`iam:CreateRole` denied, see DISCOVERY.md), so Snowflake can't be given its own read access to S3. I had two options:
+- **Embed AWS keys in a Snowflake stage.** Rejected: that key has full S3 access to the account, and it would sit in Snowflake and in Terraform state.
+- **Copy files from S3 into a Snowflake internal stage with `PUT`, then `COPY INTO`.** Chosen: no AWS credentials are stored outside the pipeline. The cost is moving each file twice, which at this data size takes seconds. At terabyte scale, or with IAM access, a storage integration with an external stage would be the right choice.
 
-  
-### 2. AWS S3 (Partitioned Parquet Event & Telemetry Streams)
+**Idempotency:** a rerun never duplicates or skips data.
+- Supabase: each run's `[low, high)` window is saved under its batch ID, so a rerun reads the same window and overwrites the same object.
+- S3: raw keys mirror the source keys.
+- Sheets: full refresh (truncate, then load).
+- Loader: a manifest of loaded files (key + ETag) plus Snowflake's COPY load history.
 
-- `Description:` Food Delivery Platform Telemetry data tracking delivery driver information, and platform events.
-- `Format:` Parquet
-- `Data Location:` In an S3 Data Lake on [AWS HERE](https://eu-central-1.console.aws.amazon.com/s3/buckets/cde-capstone-project?region=eu-central-1)
-- **Entities**
-   - `App_Events` - event_id (PK), session_id, user_id, order_id, restaurant_id, event_name, event_timestamp, ingested_at, promo_code, device_platform, app_version, city, event_properties (nested JSON/struct), year, month, day
-   - `Driver_gps_pings` - ping_id (PK), courier_id, order_id, ping_timestamp, received_at, latitude, longitude, speed_kmh, heading_deg, accuracy_m, courier_status, battery_pct, year, month, day
+**Incremental loading:** Supabase uses an `updated_at`/`created_at` watermark with a lookback window. S3 uses a key + ETag manifest.
 
+**Late-arriving data:** the S3 manifest catches files that arrive late or change, whatever date partition they belong to. `ingested_at − event_timestamp` measures how late each event arrived.
 
-### 3. Google Sheets (4 Operational & Commercial Trackers)
+**Self-healing:** if extraction succeeds but loading fails, the next run finds the files missing from the loader manifest and loads them. A stored watermark (not the scheduled date) drives extraction, so a run after downtime catches up on its own. That's why the DAGs run with `catchup=False`.
 
-- `Description:` Marketing and Operations google sheets for tracking customer interaction and business performance.
-- `Format:` Google Spreadsheet
-- `Data Location:` In Spreadsheets [HERE](https://drive.google.com/drive/folders/1-VuHw3Rl40UIm98bS988SdUOSpELzisW?usp=sharing)
-- `Frequency:` These are Static Datasets
+**Schema drift:** RAW tables store each row as a single `record` VARIANT column, so a new or renamed source column never breaks a load.
 
+**Timezones:** the Snowflake service user's session timezone is pinned to UTC (Snowflake's default is America/Los_Angeles). Order times are converted to Lisbon local time before being compared with the Sheets, which are written in local time.
 
-### Note: 
-- To retrieve all Data stored on AWS, use your existing credentials to login and ensure you are in the Frankfurt Region.
-  - However, the expectation is that your pipeline must be designed to extract the objects from s3.
-  - Full Permissions on s3 and SSM have been given to your user.
+**Retries and alerts:** 3 retries with exponential backoff, then an alert on final failure. Tests run after each model, and a failing test stops the models downstream of it.
 
-#### DO NOT EXPOSE/PUSH THE KEYS ON GITHUB !!!!!!!!!!!.
+**Missing inputs stay visible.** When an order can't be matched to a contract or a courier shift, its margin is left NULL and flagged (`has_contract_match`, `has_shift_match`), not filled with a guess.
 
-The Google Sheets Operational & Commercial Tracker Datasets provided above `MUST` be moved to your own `PRIVATE` google sheet account, this will allow you to set up all necessary `CREDENTIALS` like `SERVICE ACCOUNT` to be able to communicate with Google API to be able to programatically extract the data from the spread sheet.
+## 6. Assumptions (dbt vars in `dbt_project.yml`)
 
+| Var | Value | Basis |
+|---|---|---|
+| `discount_funded_by_platform_pct` | `1.0` | The promo sheet doesn't say who funds discounts; assumed CDEBite pays all of it |
+| `peak_hours` | `12, 13, 19, 20, 21` (Lisbon) | The shifts sheet defines a peak bonus but not peak hours; lunch and dinner assumed |
+| `late_threshold_mins` | `45` | Placeholder; to be calibrated against `late_delivery` support tickets |
 
-### PROJECT OBJECTIVES
-Implement a `Production-Grade` solution that covers the following:
-- Data Ingestion (Raw Layer)
-  - Develop an extraction layer that reads data from each source.
-  - Store raw, unprocessed data in Cloud Object Storage (e.g., S3, GCS, Azure Blob) in Parquet format.
-  - Include metadata tracking like the load time.
-  - `Pay Attention` to the messy state of the data like
-    - Column naming
-    - User Emails
-    - Many more
-   
-### Data Storage and Modeling:
-Design a suitable `Data Warehouse` of choice like Snowflake, Redshift, BigQuery e.t.c to house these data in a unified and central storage to serve downstream use cases.
-Since the output of your work will be consumed by downstream users for Analytics, ML, etc. You `MUST` ensure the data is properly transformed and modeled using dbt for easier consumption and querying.
+Courier shift pay is split evenly across the orders picked up during that shift. Shift time with no orders isn't allocated to any order.
 
-### Data Cleaning and Enrichment
-- Perform data cleaning and standardization on the raw data where necessary.
-- Enrich the datasets by performing joins, aggregation, categorization etc. based on your understanding of the datasets and as you deemed necessary.
-- Make sure the data is of high quality and can be trusted.
+## 7. Setup
 
-### Orchestration:
-- `Apache Airflow` must be used for orchestrating the entire workflow, which includes:
-  - Extracting the data from the different data sources and writing to a data lake.
-  - Transforming the data to ensure high quality and trust.
-  - Modelling the data for easier consumption and high performant querying.
-  - Testing and validating the accuracy of the data.
-- You must also follow best practices like:
-  - Idempotency
-  - Incremental processing
-  - Implementing retries.
-  - Failure notification/alert.
-  - Etc.
+### Prerequisites (CachyOS / Arch)
+```bash
+sudo pacman -S docker docker-compose docker-buildx uv aws-cli-v2 make
+sudo systemctl enable --now docker && sudo usermod -aG docker $USER   # log out and back in
+aws configure set region eu-central-1
+```
 
-### Containerization:
-For reproducibility across environments,
-- You need to package all your code as a Docker image and push the image to a cloud-based container registry (e.g Docker Hub).
-- This includes all of your Python code and DAG.
+### 1. Keys
+```bash
+# Pipeline service user (Airflow + dbt)
+openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out secrets/snowflake_rsa_key.p8
+openssl rsa -in secrets/snowflake_rsa_key.p8 -pubout -out secrets/snowflake_rsa_key.pub
 
-### CI/CD Pipeline:
-`Continuous Integration` and `Continuous Deployment` (CI/CD) should be integrated to your Github Repository. It should include:
-- `CI` that carries out checks on code linting to ensure code written follows best practices.
-- `CD` to carry out the Build and Push of your python code to a Cloud based Container Registry.
+# Your own admin key, used by Terraform (kept outside the repo)
+mkdir -p ~/.snowflake && chmod 700 ~/.snowflake
+openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out ~/.snowflake/tf_admin_key.p8
+openssl rsa -in ~/.snowflake/tf_admin_key.p8 -pubout | grep -v "PUBLIC KEY" | tr -d '\n'; echo
+```
+In Snowsight: `alter user <you> set rsa_public_key = '<that one line>';`
 
-### Infrastructure as Code (Terraform):
-- All `Cloud Infrastructures` like IAM, Object storage, DB/DW Networking resource provisioning `MUST` be `Terraformed`.
-- `Terraform State` File backend managed in the cloud using Object Storage.
+- **Google:** create a service account with a JSON key at `secrets/google_service_account.json`, copy the 4 sheets, and share each copy with the service account's email as Viewer.
 
-### BONUS (NOT MANDATORY)
-Derive any insights from the Data Set, and any recommendations on what `CDEBite` can do as a result of the data available.
+### 2. Infrastructure
+```bash
+cp terraform/bootstrap/terraform.tfvars.example terraform/bootstrap/terraform.tfvars   # edit
+make tf-bootstrap
+cp terraform/main/backend.hcl.example terraform/main/backend.hcl                       # edit
+cp terraform/main/terraform.tfvars.example terraform/main/terraform.tfvars             # edit
+echo "snowflake_svc_public_key = \"$(grep -v 'PUBLIC KEY' secrets/snowflake_rsa_key.pub | tr -d '\n')\"" >> terraform/main/terraform.tfvars
 
+export SNOWFLAKE_ORGANIZATION_NAME=... SNOWFLAKE_ACCOUNT_NAME=... SNOWFLAKE_USER=<you> \
+       SNOWFLAKE_ROLE=ACCOUNTADMIN SNOWFLAKE_AUTHENTICATOR=SNOWFLAKE_JWT \
+       SNOWFLAKE_PRIVATE_KEY="$(cat ~/.snowflake/tf_admin_key.p8)"
+make tf-plan && make tf-apply
+```
 
-### SUBMISSION REQUIREMENTS
-- A `GitHub Repository` containing a well documented `README` of the entire project. It should contain important information like the:
-  - Project overview/background.
-  - Project structure.
-  - Architecture diagram.
-  - Choice of tools and technology.
-  - How to set up the project.
-  - e.t.c.
+### 3. Airflow
+```bash
+make init      # creates .env with generated Airflow keys; then fill in the rest
+make up        # http://localhost:8080
+```
+Unpause the three `cdebite_extract_*` DAGs. `cdebite_transform_dbt` starts automatically once all three have loaded their data.
 
-A `Power Point` or something similar for presentation of the entire project to the management.
-Project submission will close on the `23rd of December, 2026`.
+### Development
+```bash
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install -r requirements-dev.txt && pre-commit install
+make lint test
+make dbt-parse     # after changing dbt models (keeps DAG parsing fast)
+```
 
-Github link should be submitted via the link [HERE]().
+## 8. CI/CD
+- **CI** (every pull request and every push to main):
+  - ruff, sqlfluff, gitleaks
+  - `terraform fmt` + `validate`
+  - `dbt parse`
+  - DAG integrity + unit tests under Airflow 3.4
+- **CD** (after CI passes on main): builds the image and pushes `<user>/cdebite-airflow:{sha,latest}` to Docker Hub.
+  Needs repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
 
-###  PLEASE REACH OUT ON SLACK IF CLARIFICATION NEEDED.
+## 9. Data model
+`fct_orders`: one row per order, with revenue parts, commission at the contract rate in force on the order date, courier cost, approved refunds, **net contribution margin**, prep/transit/delivery minutes, `is_late` and `delay_cause`.
+
+_TODO: star schema diagram; dimensions._
+
+## 10. Insights and recommendations
+_TODO._
+
+## 11. Limitations and next steps
+- Runs on a local Airflow for the demo. For production: MWAA, or EC2 provisioned by Terraform; the image is unchanged.
+- A storage integration and external stage would replace the PUT step if IAM role creation were available.
+- Marts are full-refresh tables; incremental models (filtering on `_copied_at`) would be the next step as volume grows.

@@ -1,0 +1,2 @@
+# Copy to terraform.tfvars (git-ignored).
+state_bucket_name = "cdebite-tfstate-yourname"

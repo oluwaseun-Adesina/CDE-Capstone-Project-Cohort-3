@@ -1,0 +1,23 @@
+[project]
+name = "cdebite-data-platform"
+version = "0.1.0"
+description = "CDEBite unified data platform: Airflow + dbt + Snowflake on AWS"
+requires-python = ">=3.12,<3.13"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["dbt/cdebite/dbt_packages", "logs", "docs", "*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "AIR"]
+ignore = ["S608"]  # SQL is built from config identifiers, never user input
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["cdebite"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
